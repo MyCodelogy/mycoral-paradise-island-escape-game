@@ -100,6 +100,13 @@ export class MycoralGame {
   private isDraggingLook = false;
   private lastPointerX = 0;
   private lastPointerY = 0;
+  private touchMoveX = 0;
+  private touchMoveZ = 0;
+  private touchJumpHeld = false;
+  private lookPointerId: number | null = null;
+  private lookLastX = 0;
+  private lookLastY = 0;
+  private lastTouchTime = 0;
 
   private nearestTarget:
     | { type: 'specimen'; spec: SpecimenVisual; dist: number }
@@ -172,11 +179,36 @@ export class MycoralGame {
       onLaunchBalloon: () => this.triggerStormTransition(),
       onSubmitMasterCode: (code) => this.submitMasterCode(code),
       onCloseKeypad: () => this.closeKeypad(),
+      onTouchMove: (x, z) => {
+        this.touchMoveX = x;
+        this.touchMoveZ = z;
+      },
+      onTouchJump: (held) => {
+        this.touchJumpHeld = held;
+      },
     });
 
+    this.initTouchDeviceDetection();
     this.bindEvents();
     this.handleResize();
     this.registerWindowHandle();
+  }
+
+  private initTouchDeviceDetection(): void {
+    const isTouch =
+      Boolean(window.matchMedia?.('(pointer: coarse)').matches) ||
+      navigator.maxTouchPoints > 0 ||
+      'ontouchstart' in window;
+    if (isTouch) {
+      document.body.classList.add('touch-ui');
+    }
+    window.addEventListener(
+      'touchstart',
+      () => {
+        document.body.classList.add('touch-ui');
+      },
+      { passive: true, once: true }
+    );
   }
 
   public async init(): Promise<void> {
@@ -562,28 +594,21 @@ export class MycoralGame {
   }
 
   private syncTouchControls(): void {
-    if (
-      this.screen !== 'playing' ||
-      this.area === 'storm' ||
-      this.journalOpen ||
-      this.inspectingSpec ||
-      this.keypadOpen ||
-      this.boatEscapeTimer >= 0
-    ) {
-      setTouchControls(null);
-      return;
+    const active =
+      this.screen === 'playing' &&
+      this.area !== 'storm' &&
+      !this.journalOpen &&
+      !this.inspectingSpec &&
+      !this.keypadOpen &&
+      this.boatEscapeTimer < 0;
+
+    if (!active) {
+      this.touchMoveX = 0;
+      this.touchMoveZ = 0;
+      this.touchJumpHeld = false;
+      this.lookPointerId = null;
     }
-    setTouchControls({
-      dpad: 'wasd',
-      a: { label: 'Jump', key: 'Space' },
-      b: { label: 'Interact', key: 'KeyE' },
-      x: { label: 'Lens', key: 'KeyF' },
-      y: { label: 'Journal', key: 'KeyJ' },
-      look: (dx: number, dy: number) => {
-        this.yaw -= dx * 0.004;
-        this.pitch = THREE.MathUtils.clamp(this.pitch - dy * 0.004, -1.35, 1.35);
-      },
-    });
+    setTouchControls(null);
   }
 
   private bindEvents(): void {
@@ -627,7 +652,66 @@ export class MycoralGame {
       this.pointerLocked = document.pointerLockElement === this.canvas;
     });
 
+    // Multi-touch open-screen camera look (any touch drag on canvas outside buttons/joystick)
+    this.canvas.addEventListener('pointerdown', (e) => {
+      if (e.pointerType !== 'touch') return;
+      this.lastTouchTime = Date.now();
+      this.sound.unlockAndStart();
+      if (
+        this.screen !== 'playing' ||
+        this.area === 'storm' ||
+        this.journalOpen ||
+        this.inspectingSpec ||
+        this.keypadOpen ||
+        this.boatEscapeTimer >= 0
+      ) {
+        return;
+      }
+      if (this.lookPointerId === null) {
+        this.lookPointerId = e.pointerId;
+        this.lookLastX = e.clientX;
+        this.lookLastY = e.clientY;
+        try {
+          this.canvas.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore capture errors in synthetic test environments
+        }
+      }
+    });
+
+    window.addEventListener('pointermove', (e) => {
+      if (e.pointerType !== 'touch' || this.lookPointerId === null || e.pointerId !== this.lookPointerId) {
+        return;
+      }
+      if (
+        this.screen !== 'playing' ||
+        this.area === 'storm' ||
+        this.journalOpen ||
+        this.inspectingSpec ||
+        this.keypadOpen ||
+        this.boatEscapeTimer >= 0
+      ) {
+        this.lookPointerId = null;
+        return;
+      }
+      const dx = e.clientX - this.lookLastX;
+      const dy = e.clientY - this.lookLastY;
+      this.lookLastX = e.clientX;
+      this.lookLastY = e.clientY;
+      this.yaw -= dx * 0.0054;
+      this.pitch = THREE.MathUtils.clamp(this.pitch - dy * 0.0044, -1.35, 1.35);
+    });
+
+    const endTouchLook = (e: PointerEvent) => {
+      if (this.lookPointerId !== null && e.pointerId === this.lookPointerId) {
+        this.lookPointerId = null;
+      }
+    };
+    window.addEventListener('pointerup', endTouchLook);
+    window.addEventListener('pointercancel', endTouchLook);
+
     this.canvas.addEventListener('mousedown', (e) => {
+      if (Date.now() - this.lastTouchTime < 500) return;
       this.sound.unlockAndStart();
       if (
         this.screen !== 'playing' ||
@@ -674,6 +758,7 @@ export class MycoralGame {
     });
 
     window.addEventListener('mousemove', (e) => {
+      if (Date.now() - this.lastTouchTime < 500) return;
       if (
         this.screen !== 'playing' ||
         this.area === 'storm' ||
@@ -1067,9 +1152,9 @@ export class MycoralGame {
 
   private updatePlayerMovement(dt: number): void {
     const gp = this.pollGamepad(dt);
-    let fwdInput = gp.moveZ;
-    let strafeInput = gp.moveX;
-    let vertInput = gp.vertical;
+    let fwdInput = gp.moveZ + this.touchMoveZ;
+    let strafeInput = gp.moveX + this.touchMoveX;
+    let vertInput = gp.vertical + (this.touchJumpHeld ? 1 : 0);
 
     if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) fwdInput += 1;
     if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) fwdInput -= 1;

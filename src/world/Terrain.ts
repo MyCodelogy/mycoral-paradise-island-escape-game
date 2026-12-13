@@ -404,13 +404,17 @@ export class CoveEnvironment {
   }
 
   private buildKarstCliffs(loader: THREE.TextureLoader): void {
-    const texAlbedo = loadRepeatTexture(loader, 'assets/textures/limestone.png', 3, true);
-    const texNormal = loadRepeatTexture(loader, 'assets/textures/limestone_normal.png', 3, false);
-    const texRough = loadRepeatTexture(loader, 'assets/textures/limestone_roughness.png', 3, false);
+    const texAlbedo = loadRepeatTexture(loader, 'assets/textures/limestone.png', 1, true);
+    const texNormal = loadRepeatTexture(loader, 'assets/textures/limestone_normal.png', 1, false);
+    const texRough = loadRepeatTexture(loader, 'assets/textures/limestone_roughness.png', 1, false);
+    texAlbedo.repeat.set(5, 2);
+    texNormal.repeat.set(5, 2);
+    texRough.repeat.set(5, 2);
 
     const cliffMat = new THREE.MeshStandardMaterial({
       map: texAlbedo,
       normalMap: texNormal,
+      normalScale: new THREE.Vector2(1.35, 1.35),
       roughnessMap: texRough,
       roughness: 0.92,
     });

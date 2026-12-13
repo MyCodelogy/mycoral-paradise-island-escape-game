@@ -17,6 +17,8 @@ export interface OverlayCallbacks {
   onLaunchBalloon(): void;
   onSubmitMasterCode(code: string): boolean;
   onCloseKeypad(): void;
+  onTouchMove(x: number, z: number): void;
+  onTouchJump(held: boolean): void;
 }
 
 export class OverlayUI {
@@ -45,6 +47,7 @@ export class OverlayUI {
   private hudObjectiveEl: HTMLElement | null = null;
   private hudWeatherEl: HTMLElement | null = null;
   private hudLensBtn: HTMLElement | null = null;
+  private touchInteractBtn: HTMLElement | null = null;
   private hudBalloonLaunchEl: HTMLElement | null = null;
   private hudPromptEl: HTMLElement | null = null;
   private hudCompassEl: HTMLElement | null = null;
@@ -138,7 +141,7 @@ export class OverlayUI {
       this.toastTimer = Math.max(0, this.toastTimer - dt);
     }
 
-    const modalKey = `${state.screen}|${state.area}|${state.keypadOpen ? 'kp' : ''}|${state.journalOpen ? this.journalTab : ''}|${inspectingSpec ? inspectingSpec.uid + ':' + inspectingSpec.questionIndex : ''}`;
+    const modalKey = `${state.screen}|${state.area}|${state.boatEscaping ? 'esc' : ''}|${state.keypadOpen ? 'kp' : ''}|${state.journalOpen ? this.journalTab : ''}|${inspectingSpec ? inspectingSpec.uid + ':' + inspectingSpec.questionIndex : ''}`;
 
     if (modalKey !== this.lastModalKey || state.screen !== this.lastScreen) {
       this.lastModalKey = modalKey;
@@ -212,19 +215,29 @@ export class OverlayUI {
       }
 
       if (this.hudWeatherEl) {
+        const isNarrowMobile = window.innerWidth <= 720;
         if (state.area === 'treehouse') {
           this.hudWeatherEl.classList.remove('rain');
-          this.hudWeatherEl.textContent = 'Clear Coastal Lagoon — Walkable 6-Room Treehouse';
+          this.hudWeatherEl.textContent = isNarrowMobile
+            ? 'Clear Lagoon • 6-Room Treehouse'
+            : 'Clear Coastal Lagoon — Walkable 6-Room Treehouse';
         } else {
           this.hudWeatherEl.classList.toggle('rain', state.rainActive);
           this.hudWeatherEl.textContent = state.rainActive
-            ? `Tropical Rain Shower (${Math.ceil(state.rainCountdown)}s) — Hidden spores sprouted!`
-            : `Sunny Cove (Next rain in ${Math.ceil(state.rainCountdown)}s)`;
+            ? isNarrowMobile
+              ? `Rain (${Math.ceil(state.rainCountdown)}s) — Spores up!`
+              : `Tropical Rain Shower (${Math.ceil(state.rainCountdown)}s) — Hidden spores sprouted!`
+            : isNarrowMobile
+              ? `Sunny (Rain in ${Math.ceil(state.rainCountdown)}s)`
+              : `Sunny Cove (Next rain in ${Math.ceil(state.rainCountdown)}s)`;
         }
       }
 
       if (this.hudLensBtn) {
         this.hudLensBtn.classList.toggle('active', state.lensActive);
+      }
+      if (this.touchInteractBtn) {
+        this.touchInteractBtn.classList.toggle('ready', Boolean(promptInfo?.targetReady));
       }
       if (this.hudCrosshairEl) {
         this.hudCrosshairEl.classList.toggle('locked', Boolean(promptInfo?.targetReady));
@@ -244,7 +257,10 @@ export class OverlayUI {
       if (this.hudPromptEl) {
         if (promptInfo && !showBalloonLaunch && !inspectingSpec && !state.journalOpen && !state.keypadOpen) {
           this.hudPromptEl.style.display = 'block';
-          this.hudPromptEl.textContent = promptInfo.text;
+          const isTouch = document.body.classList.contains('touch-ui');
+          this.hudPromptEl.textContent = isTouch
+            ? promptInfo.text.replace(/^\[E \/ Click\]\s*/, 'Tap: ')
+            : promptInfo.text;
           this.hudPromptEl.classList.toggle('locked-rain', promptInfo.lockedRain);
         } else {
           this.hudPromptEl.style.display = 'none';
@@ -301,6 +317,7 @@ export class OverlayUI {
     this.hudObjectiveEl = null;
     this.hudWeatherEl = null;
     this.hudLensBtn = null;
+    this.touchInteractBtn = null;
     this.hudBalloonLaunchEl = null;
     this.hudPromptEl = null;
     this.hudCompassEl = null;
@@ -327,7 +344,8 @@ export class OverlayUI {
           </div>
           <button id="start-btn" class="btn-primary">Play Game</button>
           <div class="title-controls-note">
-            WASD Move &bull; Space/Shift Jump or Swim &bull; Mouse Look &bull; E / Click Interact &bull; F Lens &bull; J Journal
+            <span class="desktop-only-text">WASD Move &bull; Space/Shift Jump or Swim &bull; Mouse Look &bull; E / Click Interact &bull; F Lens &bull; J Journal</span>
+            <span class="touch-only-text">Left Joystick Move &bull; Drag Screen Look &bull; Tap Buttons for Lens, Interact, Jump &amp; Journal</span>
           </div>
         </div>
       `;
@@ -409,11 +427,11 @@ export class OverlayUI {
       </div>
       <div class="hud-center-banner">
         <div class="objective-pill" id="hud-obj">Swim into the lagoon &amp; inspect Mycoral</div>
-        <div><span class="weather-chip" id="hud-weather">Sunny Cove</span></div>
+        <div class="weather-chip-wrap"><span class="weather-chip" id="hud-weather">Sunny Cove</span></div>
       </div>
       <div class="hud-actions">
-        <button class="hud-btn" id="btn-lens">Lens (F)</button>
-        <button class="hud-btn" id="btn-journal">Journal (J)</button>
+        <button class="hud-btn" id="btn-lens">Lens<span class="key-hint"> (F)</span></button>
+        <button class="hud-btn" id="btn-journal">Journal<span class="key-hint"> (J)</span></button>
         <button class="hud-btn" id="btn-mute">${isMuted ? 'Sound Off' : 'Sound On'}</button>
       </div>
     `;
@@ -455,6 +473,36 @@ export class OverlayUI {
     crosshair.className = 'crosshair';
     this.root.appendChild(crosshair);
     this.hudCrosshairEl = crosshair;
+
+    // Mobile Touch Controls (shown only on touch devices during active exploration)
+    if (!state.keypadOpen && !inspectingSpec && !state.journalOpen && !state.boatEscaping) {
+      const touchControls = document.createElement('div');
+      touchControls.className = 'touch-controls';
+      touchControls.id = 'touch-controls';
+      touchControls.innerHTML = `
+        <div class="touch-joystick" id="touch-joystick" aria-label="Move Joystick">
+          <div class="touch-joystick-ring">
+            <span class="joy-tick joy-n"></span>
+            <span class="joy-tick joy-s"></span>
+            <span class="joy-tick joy-e"></span>
+            <span class="joy-tick joy-w"></span>
+          </div>
+          <div class="touch-joystick-knob" id="touch-joystick-knob"></div>
+        </div>
+        <div class="touch-action-cluster" id="touch-action-cluster">
+          <button type="button" class="touch-action-btn touch-action-interact" id="touch-btn-interact" aria-label="Interact">
+            <svg class="touch-btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.93 4.93l2.12 2.12M16.95 16.95l2.12 2.12M2 12h3M19 12h3M4.93 19.07l2.12-2.12M16.95 7.05l2.12-2.12"/></svg>
+            <span class="touch-btn-label">Interact</span>
+          </button>
+          <button type="button" class="touch-action-btn touch-action-jump" id="touch-btn-jump" aria-label="Jump">
+            <svg class="touch-btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>
+            <span class="touch-btn-label">Jump</span>
+          </button>
+        </div>
+      `;
+      this.root.appendChild(touchControls);
+      this.bindTouchControlListeners(touchControls);
+    }
 
     const bottom = document.createElement('div');
     bottom.className = 'hud-bottom';
@@ -635,6 +683,132 @@ export class OverlayUI {
       modal.querySelector('#close-journal')?.addEventListener('click', (e) => {
         e.stopPropagation();
         this.cb.onCloseJournal();
+      });
+    }
+  }
+
+  private bindTouchControlListeners(container: HTMLElement): void {
+    const joystick = container.querySelector('#touch-joystick') as HTMLElement | null;
+    const knob = container.querySelector('#touch-joystick-knob') as HTMLElement | null;
+    this.touchInteractBtn = container.querySelector('#touch-btn-interact');
+    const jumpBtn = container.querySelector('#touch-btn-jump') as HTMLElement | null;
+
+    if (joystick && knob) {
+      let activePointerId: number | null = null;
+      let centerX = 0;
+      let centerY = 0;
+      let maxRadius = 40;
+
+      const updateStick = (clientX: number, clientY: number) => {
+        const dx = clientX - centerX;
+        const dy = clientY - centerY;
+        const dist = Math.hypot(dx, dy);
+        const clamped = Math.min(dist, maxRadius);
+        const angle = Math.atan2(dy, dx);
+        const ox = dist > 0.001 ? Math.cos(angle) * clamped : 0;
+        const oy = dist > 0.001 ? Math.sin(angle) * clamped : 0;
+        knob.style.transform = `translate(${ox.toFixed(1)}px, ${oy.toFixed(1)}px)`;
+
+        const norm = clamped / maxRadius;
+        if (norm < 0.12) {
+          this.cb.onTouchMove(0, 0);
+        } else {
+          const scaled = (norm - 0.12) / 0.88;
+          this.cb.onTouchMove(Math.cos(angle) * scaled, -Math.sin(angle) * scaled);
+        }
+      };
+
+      const resetStick = () => {
+        activePointerId = null;
+        joystick.classList.remove('active');
+        knob.style.transform = 'translate(0px, 0px)';
+        this.cb.onTouchMove(0, 0);
+      };
+
+      joystick.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (activePointerId !== null) return;
+        const rect = joystick.getBoundingClientRect();
+        centerX = rect.left + rect.width / 2;
+        centerY = rect.top + rect.height / 2;
+        maxRadius = Math.max(28, rect.width * 0.34);
+        activePointerId = e.pointerId;
+        joystick.classList.add('active');
+        try {
+          joystick.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore capture errors in synthetic test environments
+        }
+        updateStick(e.clientX, e.clientY);
+      });
+
+      joystick.addEventListener('pointermove', (e) => {
+        if (activePointerId === null || e.pointerId !== activePointerId) return;
+        e.preventDefault();
+        e.stopPropagation();
+        updateStick(e.clientX, e.clientY);
+      });
+
+      const endStick = (e: PointerEvent) => {
+        if (activePointerId === null || e.pointerId !== activePointerId) return;
+        e.preventDefault();
+        e.stopPropagation();
+        resetStick();
+      };
+      joystick.addEventListener('pointerup', endStick);
+      joystick.addEventListener('pointercancel', endStick);
+      joystick.addEventListener('lostpointercapture', () => {
+        if (activePointerId !== null) resetStick();
+      });
+    }
+
+    const bindTapButton = (btn: HTMLElement | null, handler: () => void) => {
+      if (!btn) return;
+      btn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        btn.classList.add('pressed');
+        handler();
+      });
+      const clearPress = (e: PointerEvent) => {
+        e.stopPropagation();
+        btn.classList.remove('pressed');
+      };
+      btn.addEventListener('pointerup', clearPress);
+      btn.addEventListener('pointercancel', clearPress);
+      btn.addEventListener('pointerleave', clearPress);
+    };
+
+    bindTapButton(this.touchInteractBtn, () => this.cb.onInteract());
+
+    if (jumpBtn) {
+      let jumpPointerId: number | null = null;
+      jumpBtn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        jumpPointerId = e.pointerId;
+        jumpBtn.classList.add('pressed');
+        try {
+          jumpBtn.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore capture errors
+        }
+        this.cb.onTouchJump(true);
+      });
+      const endJump = (e: PointerEvent) => {
+        if (jumpPointerId !== null && e.pointerId !== jumpPointerId) return;
+        e.stopPropagation();
+        jumpPointerId = null;
+        jumpBtn.classList.remove('pressed');
+        this.cb.onTouchJump(false);
+      };
+      jumpBtn.addEventListener('pointerup', endJump);
+      jumpBtn.addEventListener('pointercancel', endJump);
+      jumpBtn.addEventListener('lostpointercapture', () => {
+        jumpPointerId = null;
+        jumpBtn.classList.remove('pressed');
+        this.cb.onTouchJump(false);
       });
     }
   }
